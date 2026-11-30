@@ -7,6 +7,8 @@ import numpy as np
 
 import sentencepiece as spm
 
+from qumuq.config import load_env, setting
+
 
 pad_token = 0
 unk_token = 1
@@ -50,11 +52,30 @@ def train_tokenizer(
 
 def read_dataset(dataset_path):
     with dataset_path.open(encoding="utf-8") as dataset_file:
-        return [json.loads(line) for line in dataset_file]
+        records = []
+        seen = set()
+        for number, line in enumerate(dataset_file, 1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise ValueError(f"Invalid JSON at line {number}") from error
+            if not isinstance(record, dict) or any(
+                not isinstance(record.get(language), str) or not record[language].strip()
+                for language in ("qum", "ru")
+            ):
+                raise ValueError(f"Expected non-empty qum and ru strings at line {number}")
+            record = {language: " ".join(record[language].split()) for language in ("qum", "ru")}
+            pair = (record["qum"], record["ru"])
+            if pair not in seen:
+                records.append(record)
+                seen.add(pair)
+        return records
 
 def split_dataset(records, validation_size=2000, test_size=2000, seed=42):
-    if validation_size < 0 or test_size < 0:
-        raise ValueError("Split sizes must be non-negative.")
+    if validation_size <= 0 or test_size <= 0:
+        raise ValueError("Validation and test sizes must be positive.")
 
     if validation_size + test_size >= len(records):
         raise ValueError("At least one pair must remain in the training set.")
@@ -96,17 +117,21 @@ def encode_dataset(records, tokenizer, output_directory, split_name):
     )
 
 
-def main():
+def main(argv=None):
+    load_env()
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--dataset", type=Path, default=Path("datasets/qumuq.jsonl")
     )
     parser.add_argument("--output", type=Path, default=Path("artifacts/data"))
-    parser.add_argument("--validation-size", type=int, default=2000)
-    parser.add_argument("--test-size", type=int, default=2000)
-    parser.add_argument("--vocab-size", type=int, default=16000)
-    parser.add_argument("--seed", type=int, default=42)
-    args = parser.parse_args()
+    parser.add_argument("--validation-size", type=int, default=setting("VALIDATION_SIZE", 2000))
+    parser.add_argument("--test-size", type=int, default=setting("TEST_SIZE", 2000))
+    parser.add_argument("--vocab-size", type=int, default=setting("VOCAB_SIZE", 16000))
+    parser.add_argument("--seed", type=int, default=setting("SEED", 42))
+    parser.add_argument("--max-length", type=int, default=setting("MAX_LENGTH", 512))
+    args = parser.parse_args(argv)
+    if args.max_length < 3 or args.vocab_size < 262:
+        parser.error("max-length must be at least 3 and vocab-size at least 262.")
 
     output_directory = args.output
     if output_directory.exists() and any(output_directory.iterdir()):
@@ -125,8 +150,22 @@ def main():
         datasets["train"], output_directory, vocab_size=args.vocab_size
     )
 
+    report = {"input_pairs": len(records), "max_length": args.max_length, "splits": {}}
     for split_name, split_records in datasets.items():
-        encode_dataset(split_records, tokenizer, output_directory, split_name)
+        filtered_records = [
+            record for record in split_records
+            if all(len(tokenizer.encode(record[language])) + 2 <= args.max_length
+                   for language in ("qum", "ru"))
+        ]
+        if not filtered_records:
+            raise ValueError(f"No usable pairs in {split_name}; adjust split sizes or max-length.")
+        encode_dataset(filtered_records, tokenizer, output_directory, split_name)
+        report["splits"][split_name] = {
+            "pairs": len(filtered_records),
+            "too_long": len(split_records) - len(filtered_records)
+        }
+    (output_directory / "report.json").write_text(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

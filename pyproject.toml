@@ -11,3 +11,6 @@ dependencies = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[project.optional-dependencies]
+eval = ["sacrebleu>=2.4,<3"]
