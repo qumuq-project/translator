@@ -1,6 +1,7 @@
 import argparse
 import json
 import random
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,9 @@ import numpy as np
 import sentencepiece as spm
 
 from qumuq.config import load_env, setting
+
+
+train_only_types = ("vocabulary", "idioms", "conversation")
 
 
 pad_token = 0
@@ -53,7 +57,7 @@ def train_tokenizer(
 def read_dataset(dataset_path):
     with dataset_path.open(encoding="utf-8") as dataset_file:
         records = []
-        seen = set()
+        seen = {}
         for number, line in enumerate(dataset_file, 1):
             if not line.strip():
                 continue
@@ -66,30 +70,47 @@ def read_dataset(dataset_path):
                 for language in ("qum", "ru")
             ):
                 raise ValueError(f"Expected non-empty qum and ru strings at line {number}")
-            record = {language: " ".join(record[language].split()) for language in ("qum", "ru")}
+            record = dict(record)
+            for language in ("qum", "ru"):
+                record[language] = " ".join(record[language].split())
+            if "type" in record and not isinstance(record["type"], str):
+                raise ValueError(f"Expected a string type at line {number}")
             pair = (record["qum"], record["ru"])
             if pair not in seen:
+                seen[pair] = len(records)
                 records.append(record)
-                seen.add(pair)
+            elif record.get("type") in train_only_types:
+                # A dictionary or phrase pair must stay in train even if it also appears in prose.
+                records[seen[pair]] = record
         return records
 
 def split_dataset(records, validation_size=2000, test_size=2000, seed=42):
     if validation_size <= 0 or test_size <= 0:
         raise ValueError("Validation and test sizes must be positive.")
 
-    if validation_size + test_size >= len(records):
-        raise ValueError("At least one pair must remain in the training set.")
+    required_records = [record for record in records if record.get("type") in train_only_types]
+    required_qum = {record["qum"] for record in required_records}
+    required_ru = {record["ru"] for record in required_records}
+    training_records, remaining_records = [], []
+    for record in records:
+        if record["qum"] in required_qum or record["ru"] in required_ru:
+            training_records.append(record)
+        else:
+            remaining_records.append(record)
 
-    shuffled_records = records.copy()
-    random.Random(seed).shuffle(shuffled_records)
-
-    test_start = validation_size
+    if validation_size + test_size > len(remaining_records):
+        raise ValueError("Not enough non-dictionary records for validation and test.")
+    random_generator = random.Random(seed)
+    random_generator.shuffle(remaining_records)
     training_start = validation_size + test_size
-
+    training_records.extend(remaining_records[training_start:])
+    if not training_records:
+        raise ValueError("At least one pair must remain in the training set.")
+    random_generator.shuffle(training_records)
     return {
-        "train": shuffled_records[training_start:],
-        "valid": shuffled_records[:test_start],
-        "test": shuffled_records[test_start:training_start],
+        "train": training_records,
+        "valid": remaining_records[:validation_size],
+        "test": remaining_records[validation_size:training_start],
     }
 
 def encode_dataset(records, tokenizer, output_directory, split_name):
@@ -150,19 +171,30 @@ def main(argv=None):
         datasets["train"], output_directory, vocab_size=args.vocab_size
     )
 
-    report = {"input_pairs": len(records), "max_length": args.max_length, "splits": {}}
+    report = {
+        "input_pairs": len(records), "max_length": args.max_length,
+        "split_policy": "train_only_types_v1", "train_only_types": train_only_types,
+        "seed": args.seed, "types": dict(Counter(record.get("type", "untyped") for record in records)),
+        "splits": {}
+    }
     for split_name, split_records in datasets.items():
         filtered_records = [
             record for record in split_records
             if all(len(tokenizer.encode(record[language])) + 2 <= args.max_length
                    for language in ("qum", "ru"))
         ]
+        required_pairs = {(record["qum"], record["ru"]) for record in split_records
+                          if record.get("type") in train_only_types}
+        kept_pairs = {(record["qum"], record["ru"]) for record in filtered_records}
+        if not required_pairs <= kept_pairs:
+            raise ValueError("A required training pair exceeds max-length; increase it instead of dropping the pair.")
         if not filtered_records:
             raise ValueError(f"No usable pairs in {split_name}; adjust split sizes or max-length.")
         encode_dataset(filtered_records, tokenizer, output_directory, split_name)
         report["splits"][split_name] = {
             "pairs": len(filtered_records),
-            "too_long": len(split_records) - len(filtered_records)
+            "too_long": len(split_records) - len(filtered_records),
+            "types": dict(Counter(record.get("type", "untyped") for record in filtered_records))
         }
     (output_directory / "report.json").write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
@@ -170,6 +202,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     main()
-
-
-

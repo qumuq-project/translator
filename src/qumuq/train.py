@@ -311,6 +311,14 @@ def main(argv=None):
         pathlib.Path(args.output),
     )
 
+    report_path = data_directory / "report.json"
+    if (not report_path.exists()
+            or json.loads(report_path.read_text()).get("split_policy") != "train_only_types_v1"):
+        raise SystemExit(
+            "Data uses an old or unknown split. Prepare it again in a new directory "
+            "and choose a fresh --output; vocabulary, idioms and conversation must stay in train."
+        )
+
     torch.set_num_threads(args.threads)
     torch.backends.mha.set_fastpath_enabled(False)
     random.seed(args.seed)

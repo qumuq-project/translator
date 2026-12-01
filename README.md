@@ -91,3 +91,18 @@ decoding; длинный текст нужно разделять на пред�
 ```bash
 uv run python -m unittest discover -s tests
 ```
+
+Разбиение учитывает поле `type`: все пары `vocabulary`, `idioms`, `conversation`
+идут в train. Пары с тем же русским или кумыкским текстом также остаются в train.
+Validation и test выбираются только из остальных записей. Поля `type` и `source`
+сохраняются. При удалении дублей обязательные типы имеют приоритет.
+Если обязательная пара не помещается в MAX_LENGTH, подготовка выдаёт ошибку.
+Состав выборок по типам сохраняется в `report.json`.
+
+Старое случайное разбиение не подходит. Подготовьте данные заново и используйте
+новую директорию модели; запуск со старым разбиением будет отклонён:
+
+```bash
+uv run python -m qumuq.prepare --output artifacts/data-v2
+uv run python train.py --data artifacts/data-v2 --output artifacts/model-v2
+```
