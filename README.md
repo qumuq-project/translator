@@ -1,5 +1,6 @@
-
 # Qumuq-Translator (qumuq:10M-v1)
+
+[README on english](https://github.com/qumuq-project/translator/blob/main/README-en.md)
 
 ## Аннотация
 Русско-кумыкский переводчик, построенный на архитектуре Encoder-Decoder из оригинальной работы [Attention Is All You Need (Vaswani et. al, 2017)](https://arxiv.org/abs/1706.03762). Обучен на собранном датасете из 860К+ параллельных русско-кумыкских записей, взятых из газет, книг, учебников, словарей и переведенных на русский язык с помощью Gemini.
